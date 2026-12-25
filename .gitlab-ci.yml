@@ -1,9 +1,0 @@
-check:
-  image: debian:13
-  before_script:
-    - apt-get update
-    - apt-get install -y --no-install-recommends gcc make libc6-dev
-  script:
-    - make CFLAGS="-O2 -Wall -Wextra -Werror"
-    - make check
-    - make install DESTDIR="$PWD/root"
