@@ -139,7 +139,7 @@ Now let the ports log in:
 ```
 for i in 0 1; do
   echo fc$i > /sys/bus/fcoe/ctlr_create
-  echo 1 > /sys/class/net/fc$i/ctlr_*/enabled
+  for c in /sys/class/net/fc$i/ctlr_*; do echo 1 > $c/enabled; done
 done
 ```
 

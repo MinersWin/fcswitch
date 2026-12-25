@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Moritz Mantel
+# SPDX-License-Identifier: GPL-2.0-only
+
 CFLAGS ?= -O2 -g -Wall -Wextra
 CHECK_CFLAGS ?= -O1 -g -Wall -Wextra -fsanitize=address,undefined \
 	-fno-sanitize-recover=undefined
