@@ -1,4 +1,6 @@
 CFLAGS ?= -O2 -g -Wall -Wextra
+CHECK_CFLAGS ?= -O1 -g -Wall -Wextra -fsanitize=address,undefined \
+	-fno-sanitize-recover=undefined
 
 PREFIX ?= /usr/local
 SBINDIR ?= $(PREFIX)/sbin
@@ -9,6 +11,14 @@ all: fcswitch
 fcswitch: fcswitch.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
+test/check: test/check.c fcswitch.c
+	$(CC) $(CPPFLAGS) $(CHECK_CFLAGS) -o $@ $<
+
+check: test/check
+	test/check
+	sh -n examples/san.sh
+	sh -n test/kernel.sh
+
 install: fcswitch
 	install -d $(DESTDIR)$(SBINDIR) $(DESTDIR)$(MANDIR)/man8
 	install -m 755 fcswitch $(DESTDIR)$(SBINDIR)/fcswitch
@@ -18,6 +28,6 @@ uninstall:
 	rm -f $(DESTDIR)$(SBINDIR)/fcswitch $(DESTDIR)$(MANDIR)/man8/fcswitch.8
 
 clean:
-	rm -f fcswitch
+	rm -f fcswitch test/check
 
-.PHONY: all install uninstall clean
+.PHONY: all check install uninstall clean
