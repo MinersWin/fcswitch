@@ -1,0 +1,174 @@
+.\" Copyright (c) 2026 Moritz Mantel
+.\" SPDX-License-Identifier: GPL-2.0-only
+.TH FCSWITCH 8 "" "fcswitch" "System Manager's Manual"
+.SH NAME
+fcswitch \- Fibre Channel switch in user space for labs
+.SH SYNOPSIS
+.SY fcswitch
+.OP \-v
+.OP \-s socket
+.OP \-f config
+.OP \-k ms
+.OP \-w wwn
+.I interface
+\&.\|.\|.
+.YS
+.SY fcswitch
+.OP \-s socket
+.B \-c
+.I command
+.YS
+.SH DESCRIPTION
+.B fcswitch
+is an FCoE forwarder.
+Every
+.I interface
+becomes a switch port for one host that speaks FCoE, for example the other end
+of a veth pair with the
+.B fcoe
+module of the kernel.
+Hosts log in with FIP, get an N_Port_ID, can log in further ports with NPIV
+and find each other through the name server, as far as the zoning allows it.
+.P
+The switch runs in the foreground until it gets SIGINT, SIGTERM or SIGHUP.
+It writes logins, logouts, state change notifications (RSCN) and changes of
+the configuration to the standard output.
+When it ends, it tells all hosts that their link is gone.
+.P
+It needs the capabilities CAP_NET_RAW and CAP_NET_ADMIN and Linux 4.20 or
+newer.
+.P
+The switch is made for labs.
+It does not authenticate hosts: whoever reaches a port can log in with any
+port name, and zoning relies on these names.
+.SH OPTIONS
+.TP
+.BR \-c " \fIcommand\fP"
+Send
+.I command
+to a running switch, print the answer and exit.
+The exit status is 1 if the switch reports an error.
+.TP
+.BR \-f " \fIconfig\fP"
+Run the commands in this file at the start, one for each line.
+A word that starts with
+.B #
+begins a comment.
+The switch does not start if a command fails.
+.TP
+.B \-h
+Show the synopsis.
+.TP
+.BR \-k " \fIms\fP"
+Interval of the FIP advertisements and of the keep-alives of the hosts in
+milliseconds, at least 500.
+A host that is silent for two and a half intervals is logged out.
+The default is 8000.
+.TP
+.BR \-s " \fIsocket\fP"
+Path of the control socket, by default
+.IR /run/fcswitch.sock .
+Every switch needs its own.
+It has to stand before
+.BR \-c .
+.TP
+.B \-v
+Also log all ELS requests, name server queries and failed transmissions.
+.TP
+.BR \-w " \fIwwn\fP"
+World wide name of the switch.
+The names of its ports have the same lower 48 bits.
+.SH COMMANDS
+Port names (WWPN) have 16 hexadecimal digits, with or without colons.
+.TP
+.B ports
+List the ports with their state and frame counters.
+.TP
+.B logins
+List all logins with N_Port_ID, port, type, port and node name, FCP role,
+registration for RSCN and symbolic name.
+.TP
+.B zones
+Show the zoning and the N_Port_IDs of members that are logged in.
+.TP
+.BI "zone create " name " \fR[\fP" wwpn " .\|.\|.\fR]\fP"
+Create a zone.
+.TP
+.BI "zone add " "name wwpn" " .\|.\|."
+.TQ
+.BI "zone remove " "name wwpn" " .\|.\|."
+Change the members of a zone.
+.TP
+.BI "zone delete " name
+Delete a zone.
+.TP
+.BR "zone default permit" | deny
+Access while there is no zone at all.
+The default is
+.BR permit ,
+so everybody sees everybody again when the last zone is deleted.
+.TP
+.BI port " n " enable\fR|\fPdisable\fR|\fPreset
+Take a port up or down, or log out its host, which then logs in again.
+Ports are counted from 0 in the order of the command line.
+.TP
+.BR "npiv on" | off | \fIlimit\fP
+Allow or refuse further logins with NPIV, or limit their number for each port.
+Existing logins stay.
+Hosts learn at their own login whether the switch supports NPIV, so reset the
+port after a change between
+.B on
+and
+.BR off .
+.TP
+.BR "verbose on" | off
+Same as
+.BR \-v .
+.P
+As soon as there is a zone, two ports see each other only if they are both in
+the same one.
+Ports whose view changes get an RSCN if they have registered for it.
+.P
+The configuration is not saved.
+Put the commands into a file for
+.B \-f
+to have them at the next start.
+.SH LIMITS
+An N_Port_ID consists of the domain 0a, the number of the switch port plus one
+and the number of the NPIV login, with 8 bits each.
+This allows 255 switch ports with one FLOGI and 255 NPIV logins each.
+The number of zones and members is not limited.
+.P
+Each port serves one host.
+A second host at the same interface throws the first one out.
+.P
+Only FIP logins with addresses from the switch (FPMA) and class 3 are
+supported.
+There are no links to other switches, no FIP VLAN discovery and no management
+server.
+.SH FILES
+.TP
+.I /run/fcswitch.sock
+Control socket.
+.SH EXAMPLES
+Start a switch with two ports and a zone:
+.P
+.EX
+cat > switch.conf <<EOF
+zone create disk1 20:00:02:00:00:00:00:00 20:00:02:00:00:00:00:01
+EOF
+fcswitch \-f switch.conf sw0 sw1
+.EE
+.P
+Show the logins and take a port down:
+.P
+.EX
+fcswitch \-c logins
+fcswitch \-c port 1 disable
+.EE
+.SH COPYRIGHT
+Copyright (c) 2026 Moritz Mantel.
+License: GNU General Public License, version 2 only.
+.SH SEE ALSO
+.BR ip-link (8),
+.BR veth (4)
