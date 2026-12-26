@@ -78,6 +78,7 @@ Also log all ELS requests, name server queries and failed transmissions.
 .BR \-w " \fIwwn\fP"
 World wide name of the switch.
 The names of its ports have the same lower 48 bits.
+The default is 10:00:52:54:00:00:fc:01.
 .SH COMMANDS
 Port names (WWPN) have 16 hexadecimal digits, with or without colons.
 .TP
@@ -93,6 +94,8 @@ Show the zoning and the N_Port_IDs of members that are logged in.
 .TP
 .BI "zone create " name " \fR[\fP" wwpn " .\|.\|.\fR]\fP"
 Create a zone.
+It counts as a zone even without members, so if it is the only one, no port
+sees any other.
 .TP
 .BI "zone add " "name wwpn" " .\|.\|."
 .TQ
@@ -113,7 +116,12 @@ Take a port up or down, or log out its host, which then logs in again.
 Ports are counted from 0 in the order of the command line.
 .TP
 .BR "npiv on" | off | \fIlimit\fP
-Allow or refuse further logins with NPIV, or limit their number for each port.
+Allow or refuse further logins with NPIV, or allow them up to a limit for each
+port, from 0 to 255.
+.B on
+and
+.B off
+do not change the limit, which is 255 at the start.
 Existing logins stay.
 Hosts learn at their own login whether the switch supports NPIV, so reset the
 port after a change between

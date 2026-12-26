@@ -1582,6 +1582,12 @@ static const char *zone_change(int argc, char **argv)
 
 static const char *zoning(int argc, char **argv)
 {
+    /* The smallest and the largest number of words for each command */
+    static const struct { const char *name; int min, max; } commands[] = {
+        { "create", 3, INT_MAX }, { "add", 4, INT_MAX },
+        { "remove", 4, INT_MAX }, { "delete", 3, 3 },
+    };
+
     if (argc == 3 && !strcmp(argv[1], "default") &&
         (!strcmp(argv[2], "permit") || !strcmp(argv[2], "deny"))) {
         bool was_open = open_access();
@@ -1594,13 +1600,15 @@ static const char *zoning(int argc, char **argv)
         tell_changes(was_open, 0);
         return NULL;
     }
-    if (argc >= 3 &&
-        (!strcmp(argv[1], "create") || !strcmp(argv[1], "add") ||
-         !strcmp(argv[1], "remove") || !strcmp(argv[1], "delete"))) {
-        return zone_change(argc, argv);
+    for (int i = 0; i < 4; i++) {
+        if (!strcmp(argv[1], commands[i].name) && argc >= commands[i].min &&
+            argc <= commands[i].max) {
+            return zone_change(argc, argv);
+        }
     }
-    return "usage: zone create|add|remove NAME WWPN... | "
-           "zone delete NAME | zone default permit|deny";
+    return "usage: zone create NAME [WWPN...] | "
+           "zone add|remove NAME WWPN... | zone delete NAME | "
+           "zone default permit|deny";
 }
 
 static const char *port_command(struct fport *p, const char *what)
@@ -1654,7 +1662,6 @@ static const char *command(char *line, FILE *out)
     } else if (!strcmp(argv[0], "npiv") && argc == 2) {
         if (!strcmp(argv[1], "on") || !strcmp(argv[1], "off")) {
             npiv_enabled = !strcmp(argv[1], "on");
-            npiv_limit = MAX_NPIV;
         } else if (parse_num(argv[1], 0, MAX_NPIV, &num)) {
             npiv_enabled = true;
             npiv_limit = num;

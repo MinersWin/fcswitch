@@ -161,7 +161,9 @@ while others are logging in. `down` in `examples/san.sh` shows all the steps.
 | `-s SOCKET` | control socket, default `/run/fcswitch.sock` |
 | `-f CONFIG` | run the commands in a file at the start, one per line |
 | `-k MS` | interval of the FIP advertisements in milliseconds, at least 500, default 8000 |
-| `-w WWN` | name of the switch |
+| `-w WWN` | name of the switch, default `10:00:52:54:00:00:fc:01` |
+| `-c COMMAND` | send a command to a running switch, see below |
+| `-h` | show the synopsis |
 
 The switch stays in the foreground and logs to the standard output: logins,
 logouts, state change notifications (RSCN) and changes of the configuration.
@@ -175,13 +177,14 @@ Send commands to a running switch with `fcswitch -c COMMAND`:
 | `ports` | list the switch ports |
 | `logins` | list all logins with N_Port_ID, port name and symbolic name |
 | `zones` | show the zoning |
-| `zone create NAME WWPN...` | create a zone |
+| `zone create NAME [WWPN...]` | create a zone, which may be empty at first |
 | `zone add NAME WWPN...`, `zone remove NAME WWPN...` | change its members |
 | `zone delete NAME` | delete a zone |
 | `zone default permit`, `zone default deny` | whether all ports see each other while no zone exists (default: permit) |
 | `port N disable`, `port N enable` | take a port down and up again |
 | `port N reset` | log out the host at a port, which then logs in again |
-| `npiv on`, `npiv off`, `npiv LIMIT` | allow NPIV, or limit the virtual ports for each switch port |
+| `npiv on`, `npiv off` | allow or refuse further virtual ports (default: on) |
+| `npiv LIMIT` | allow NPIV with at most this number of virtual ports for each switch port, 0 to 255 |
 | `verbose on`, `verbose off` | same as `-v` |
 
 As soon as there is a zone, two ports see each other only if they share one.

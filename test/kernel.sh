@@ -81,6 +81,10 @@ restart_switch() {              # as after a crash: nobody tells the hosts
     echo $! > /run/fcswitch-san/pid
 }
 
+refused() {                     # COMMAND...: fails and changes nothing
+    ! "$@" && [ ! -e /run/fcswitch-san ]
+}
+
 inventory() {
     ls /sys/class/net /sys/class/fc_host /sys/block /run
     ls /sys/kernel/config/target
@@ -89,6 +93,7 @@ inventory() {
 }
 
 inventory > "$tmp/before" 2>&1
+ok "too many ports" refused $san up -p 256
 ok "one initiator and two targets" $san up -p 3 20:00:00:00:00:00:00:10
 ok "first path" soon state $initiator $target1 running
 ok "second path" soon state $initiator $target2 running

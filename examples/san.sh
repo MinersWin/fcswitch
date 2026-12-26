@@ -15,7 +15,7 @@ usage: $0 up [-p PORTS] [-m MB] [WWPN...]
        $0 status
        $0 down
 
-  -p PORTS  number of switch ports, 2 or more (default: 2)
+  -p PORTS  number of switch ports, 2 to 255 (default: 2)
   -m MB     size of the RAM disk (default: 64)
   WWPN      port names that may use the disk besides the initiator, for
             example of virtual ports: 20:00:00:00:00:00:00:10
@@ -96,7 +96,8 @@ up() {
         esac
     done
     shift $((OPTIND - 1))
-    [ "$ports" -ge 2 ] 2>/dev/null || die "PORTS must be a number, at least 2"
+    { [ "$ports" -ge 2 ] && [ "$ports" -le 255 ]; } 2>/dev/null ||
+        die "PORTS must be a number from 2 to 255"
     [ "$mb" -ge 1 ] 2>/dev/null || die "MB must be a number, at least 1"
     for w in "$@"; do
         echo "$w" | grep -Eqi '^([0-9a-f]{2}:){7}[0-9a-f]{2}$' ||

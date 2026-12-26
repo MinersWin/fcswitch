@@ -384,6 +384,8 @@ static void test_login(void)
     run("npiv off");
     check(!login(&vport2, true), "FDISC works without NPIV");
     run("npiv on");
+    check(!login(&vport2, true), "\"npiv on\" removes the limit");
+    run("npiv 255");
     check(login(&vport2, true) && vport2.id == 0x0a0102, "second FDISC");
 
     logout(&vport2);
@@ -616,6 +618,12 @@ static void test_zoning(void)
     check(run("zone create a") && run("zone add b 2000020000000001") &&
           run("zone delete b") && run("zone add a 123") && num_zones == 1 &&
           zones[0].num == 2, "bad zone commands");
+    check(run("zone add a") && run("zone remove a") &&
+          run("zone delete a junk") && run("zone default permit junk") &&
+          run("zone create") && num_zones == 1 && zones[0].num == 2,
+          "zone commands with too few or too many words");
+    check(!run("zone create empty") && !run("zone delete empty"),
+          "zone without members");
     check(run("zone create %065d", 0) && !run("zone create %064d", 0) &&
           !run("zone delete %064d", 0), "length of a zone name");
     check(!run("zone remove a 2000020000000001") && !reaches(&vport, &target),
