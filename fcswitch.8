@@ -159,6 +159,11 @@ The number of zones and members is not limited.
 Each port serves one host.
 A second host at the same interface throws the first one out.
 .P
+There is no flow control.
+Frames that a port cannot take in time are dropped, and
+.B ports
+counts them.
+.P
 Only FIP logins with addresses from the switch (FPMA) and class 3 are
 supported.
 There are no links to other switches, no FIP VLAN discovery and no management

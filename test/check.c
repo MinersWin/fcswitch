@@ -15,10 +15,10 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
-static ssize_t wire_send(int fd, const void *buf, size_t len);
+static ssize_t wire_send(int fd, const void *buf, size_t len, int flags);
 
 #define main fcswitch_main
-#define send(fd, buf, len, flags) wire_send(fd, buf, len)
+#define send wire_send
 #include "../fcswitch.c"
 #undef main
 #undef send
@@ -40,6 +40,7 @@ struct frame {
 };
 
 static int wire[PORTS];
+static bool full[PORTS];                /* no room for more frames */
 static struct frame *queue[PORTS], **tail[PORTS];
 static int failed, passed;
 
@@ -61,14 +62,20 @@ static void check(bool ok, const char *fmt, ...)
  * Frames
  */
 
-static ssize_t wire_send(int fd, const void *buf, size_t len)
+static ssize_t wire_send(int fd, const void *buf, size_t len, int flags)
 {
-    struct frame *f = malloc(sizeof(*f) + len);
+    struct frame *f;
     int port = 0;
 
     while (ports[port].fd != fd) {
         port++;
     }
+    check(flags & MSG_DONTWAIT, "the switch would wait for port %d", port);
+    if (full[port]) {
+        errno = EAGAIN;
+        return -1;
+    }
+    f = malloc(sizeof(*f) + len);
     f->next = NULL;
     f->len = len;
     memcpy(f->data, buf, len);
@@ -649,6 +656,7 @@ static void test_ports(void)
 {
     uint8_t f[MAX_FRAME], ka[8] = { FIP_DT_MAC, 2 };
     const uint8_t logo[16] = { ELS_LOGO };
+    uint64_t dropped;
     size_t len;
 
     check(run("port x disable") && run("port 3 disable") &&
@@ -666,6 +674,15 @@ static void test_ports(void)
     check(!run("port 0 enable") && login(&initiator, false), "port enable");
     login(&vport, true);
     drain_all();
+
+    /* A port that does not get rid of its frames */
+    full[1] = true;
+    dropped = ports[1].dropped;
+    check(!reaches(&initiator, &target) && ports[1].dropped == dropped + 1 &&
+          reaches(&vport, &initiator), "one port is full");
+    full[1] = false;
+    check(reaches(&initiator, &target) && ports[1].dropped == dropped + 1,
+          "the port has room again");
 
     /* The switch was restarted, but the host does not know */
     memcpy(ka + 2, initiator.mac, 6);

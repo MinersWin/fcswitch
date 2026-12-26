@@ -19,6 +19,7 @@ failed=0
 initiator=2000020000000000
 target1=2000020000000001
 target2=2000020000000002
+initiator2=2000020000000003     # a target as well, but it is not used as one
 virtual=2000000000000010
 
 ok() {                          # DESCRIPTION COMMAND...
@@ -75,9 +76,16 @@ same_data() {
         cmp - "$tmp/data"
 }
 
+dropped() {                     # PORT -> number of frames
+    sw ports | sed -n "s/^port $1 .* dropped //p"
+}
+
+drops() { [ "$(dropped "$1")" -gt "$2" ]; }
+no_drops() { [ "$(dropped "$1")" = "$2" ]; }
+
 restart_switch() {              # as after a crash: nobody tells the hosts
     kill -9 "$(cat /run/fcswitch-san/pid)"
-    ./fcswitch sw0 sw1 sw2 >> $log 2>&1 &
+    ./fcswitch sw0 sw1 sw2 sw3 >> $log 2>&1 &
     echo $! > /run/fcswitch-san/pid
 }
 
@@ -88,15 +96,17 @@ refused() {                     # COMMAND...: fails and changes nothing
 inventory() {
     ls /sys/class/net /sys/class/fc_host /sys/block /run
     ls /sys/kernel/config/target
-    cut -d ' ' -f 1 /proc/modules | sort
+    cut -d ' ' -f 1 /proc/modules | grep -v sch_tbf | sort
     cat /proc/sys/net/core/netdev_max_backlog
 }
 
 inventory > "$tmp/before" 2>&1
 ok "too many ports" refused $san up -p 256
-ok "one initiator and two targets" $san up -p 3 20:00:00:00:00:00:00:10
+ok "SAN with four ports" $san up -p 4 20:00:00:00:00:00:00:10 \
+    20:00:02:00:00:00:00:03
 ok "first path" soon state $initiator $target1 running
 ok "second path" soon state $initiator $target2 running
+ok "path of the second initiator" soon state $initiator2 $target1 running
 ok "I/O on the first path" write_disk "$(path $initiator $target1)"
 ok "same data on the second path" same_data "$(path $initiator $target2)"
 
@@ -104,6 +114,18 @@ echo "$virtual:$virtual" > "$(host $initiator)/vport_create"
 ok "virtual port logs in" soon logged_in $virtual
 ok "disk at the virtual port" soon state $virtual $target1 running
 ok "I/O at the virtual port" write_disk "$(path $virtual $target1)"
+
+load() {                        # I/O with many frames at once on both paths
+    for d in "$(path $initiator $target1)" "$(path $initiator $target2)"; do
+        for i in 0 1 2 3; do
+            dd if="/dev/$d" of=/dev/null bs=4M count=8 iflag=direct skip=$i &
+            dd if=/dev/zero of="/dev/$d" bs=4M count=4 oflag=direct seek=8 &
+        done
+    done
+    wait
+    ! sw ports | grep -v "^switch\|dropped 0$"
+}
+ok "no frame is dropped under load" load
 
 before=$(rscns $virtual)
 ok "create a zone" sw zone create one $virtual $target1
@@ -119,6 +141,22 @@ ok "path is lost" soon state $initiator $target1 blocked
 ok "I/O on the other path" write_disk "$(path $initiator $target2)"
 ok "enable the port" sw port 1 enable
 ok "path comes back" soon state $initiator $target1 running
+
+# The port of the second initiator is much too slow for the data that it reads.
+# (Do not try this with a target: tcm_fc waits forever for lost write data.)
+slow=$(path $initiator2 $target1)
+echo 5 > "/sys/block/$slow/device/timeout"
+before=$(dropped 3) before1=$(dropped 1)
+tc qdisc add dev sw3 root tbf rate 1mbit burst 5000 limit 500000
+dd if="/dev/$slow" of=/dev/null bs=4M count=1 iflag=direct 2>/dev/null &
+sleep 0.5
+ok "commands are answered while a port is slow" timeout 1 ./fcswitch -c ports
+ok "I/O at another port" write_disk "$(path $initiator $target1)"
+ok "the slow port drops frames" drops 3 "$before"
+ok "the other port drops nothing" no_drops 1 "$before1"
+tc qdisc del dev sw3 root
+wait
+ok "I/O at the port when it is fast again" same_data "$slow"
 
 ip link set sw2 down
 ok "link down" soon state $initiator $target2 blocked

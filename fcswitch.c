@@ -379,9 +379,10 @@ static bool has_fc4(const struct login *l, uint8_t type)
  * Sending
  */
 
+/* Do not wait for a slow port, as all others would have to wait as well */
 static void send_raw(struct fport *p, const void *buf, size_t len)
 {
-    if (send(p->fd, buf, len, 0) < 0) {
+    if (send(p->fd, buf, len, MSG_DONTWAIT) < 0) {
         p->dropped++;
         if (verbose) {
             logmsg("port %d: send: %s", p->index, strerror(errno));
@@ -1873,6 +1874,8 @@ static void open_port(const char *ifname)
         die("packet socket");
     }
     if (setsockopt(p->fd, SOL_SOCKET, SO_RCVBUFFORCE, &bufsize,
+                   sizeof(bufsize)) ||
+        setsockopt(p->fd, SOL_SOCKET, SO_SNDBUFFORCE, &bufsize,
                    sizeof(bufsize)) ||
         setsockopt(p->fd, SOL_PACKET, PACKET_IGNORE_OUTGOING, &on,
                    sizeof(on)) || !bind_port(p)) {

@@ -214,6 +214,13 @@ only, and one host for each port. Hosts have to log in with FIP; there is no
 VLAN discovery. One thread copies all frames, so do not measure the performance
 of anything with it.
 
+The switch cannot tell a host to slow down. If a port takes its frames too
+slowly, the switch drops what does not fit into the send buffer of this port,
+and the initiator has to repeat the command after its timeout. The other ports
+are not affected, and `ports` shows the number of dropped frames. Do not slow
+down the port of a kernel target: it waits forever for write data that got lost,
+and cannot log out any more.
+
 fcswitch has only been used with the software initiator and target of the Linux
 kernel. Nobody has tried it with converged network adapters, other operating
 systems or hosts on a physical network.
@@ -234,7 +241,7 @@ checks logins, name server, zoning and commands, and sends it malformed frames,
 all with the address and undefined behaviour sanitizers of the compiler.
 
 `test/kernel.sh` tests a real SAN with the kernel: I/O with checksums, NPIV,
-zoning, lost ports and a crash of the switch. Run `make` and then this script as
+zoning, lost ports, a slow port and a crash of the switch. Run `make` and then this script as
 root in a virtual machine, for example with Debian 13 and `linux-image-amd64`.
 
 ## Used by
