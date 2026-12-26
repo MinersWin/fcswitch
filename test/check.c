@@ -590,10 +590,6 @@ static void test_control(void)
     rmdir(dir);
 }
 
-/*
- * Malformed frames: take good ones and change them at random
- */
-
 static uint32_t rnd(uint32_t max)
 {
     static uint64_t x;
@@ -607,6 +603,148 @@ static uint32_t rnd(uint32_t max)
     x ^= x << 17;
     return (x >> 32) % max;
 }
+
+/* Change zones at random and compare all RSCNs with those of a simple model */
+static void test_rscn(void)
+{
+    enum { HOSTS = 12, ZONES = 4 };
+    struct host h[HOSTS];
+    bool in[ZONES][HOSTS] = { 0 }, exists[ZONES] = { 0 }, permit = true;
+    bool before[HOSTS][HOSTS], told[HOSTS][HOSTS];
+
+    for (int i = 0; i < HOSTS; i++) {
+        h[i] = (struct host) { i % PORTS, 0x2000030000000000 + i,
+                               { 2, 0, 0, 0, 0, i % PORTS }, { 0 }, 0 };
+        check(login(&h[i], i >= PORTS), "login of host %d", i);
+        enroll(&h[i], 3);
+    }
+    for (int round = -1; round < 500; round++) {
+        int z = rnd(ZONES), a = rnd(HOSTS), b = rnd(HOSTS), num = 0;
+        bool ok = true;
+
+        drain_all();
+        if (round < 0) {
+            /* no change, only fill @before */
+        } else if (!rnd(8)) {
+            permit = rnd(2);
+            ok = !run("zone default %s", permit ? "permit" : "deny");
+        } else if (!exists[z]) {
+            ok = !run("zone create z%d %016" PRIx64 " %016" PRIx64
+                      " %016" PRIx64, z, h[a].wwpn, h[b].wwpn, h[a].wwpn);
+            exists[z] = in[z][a] = in[z][b] = true;
+        } else if (!rnd(4)) {
+            ok = !run("zone delete z%d", z);
+            exists[z] = false;
+            memset(in[z], 0, sizeof(in[z]));
+        } else {
+            bool add = rnd(3);
+
+            ok = !run("zone %s z%d %016" PRIx64 " %016" PRIx64,
+                      add ? "add" : "remove", z, h[a].wwpn, h[b].wwpn);
+            in[z][a] = in[z][b] = add;
+        }
+        check(ok, "round %d: a zone command fails", round);
+
+        memset(told, 0, sizeof(told));
+        for (int i = 0; i < PORTS; i++) {
+            uint8_t f[MAX_FRAME], *rscn = f + SVC_FRAME;
+
+            while (receive(i, f)) {
+                int to = 0;
+
+                while (h[to].id != get24(f + ETH_HLEN + FCOE_HLEN + 1)) {
+                    to++;
+                }
+                for (int j = 4; j < rscn[3]; j += 4) {
+                    for (int k = 0; k < HOSTS; k++) {
+                        told[to][k] |= h[k].id == get24(rscn + j + 1);
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < ZONES; i++) {
+            num += exists[i];
+        }
+        for (int i = 0; i < HOSTS; i++) {
+            for (int j = 0; j < HOSTS; j++) {
+                bool now = !num && permit;
+
+                for (int k = 0; k < ZONES; k++) {
+                    now |= in[k][i] && in[k][j];
+                }
+                if (i != j && round >= 0) {
+                    check(told[i][j] == (now != before[i][j]),
+                          "round %d: wrong RSCN to %d about %d", round, i, j);
+                    check(may_talk(find_id(h[i].id), find_id(h[j].id)) == now,
+                          "round %d: wrong access from %d to %d", round, i, j);
+                }
+                before[i][j] = now;
+            }
+        }
+    }
+    for (int i = 0; i < ZONES; i++) {
+        run("zone delete z%d", i);
+    }
+    run("zone default permit");
+    for (int i = 0; i < PORTS; i++) {
+        drop_port_logins(&ports[i], "test");
+    }
+    drain_all();
+}
+
+/* Many logins and zones must not hold up the switch */
+static void test_size(void)
+{
+    struct host h[PORTS];
+    uint8_t rscn[8];
+    clock_t start;
+
+    for (int zones = 0; zones <= 500; zones += 500) {
+        for (int i = 0; i < zones; i++) {
+            run("zone create z%d %016x %016x", i, i, i + 1);
+        }
+        for (int i = 0; i < PORTS; i++) {
+            h[i] = (struct host) { i, 0x2000030000000000 + i,
+                                   { 2, 0, 0, 0, 0, i }, { 0 }, 0 };
+            for (int j = 0; j <= MAX_NPIV; j++) {
+                struct host vport = h[i];
+
+                vport.wwpn += j << 8;
+                check(login(j ? &vport : &h[i], j), "login %d at port %d", j,
+                      i);
+            }
+            enroll(&h[i], 3);
+        }
+        drain_all();
+        start = clock();
+        if (!zones) {
+            check(!run("zone default deny") &&
+                  receive_seq(&h[0], FC_RCTL_ELS_REQ, rscn, 8) == 8 &&
+                  rscn[4] == ELS_ADDR_FMT_FAB && !drain(0),
+                  "no RSCN for the whole fabric");
+            run("zone default permit");
+        } else {
+            check(!run("zone create a %016" PRIx64 " %016" PRIx64, h[0].wwpn,
+                       h[1].wwpn) && reaches(&h[0], &h[1]) &&
+                  !reaches(&h[0], &h[2]) && !run("zone delete a"),
+                  "zone change");
+        }
+        start = clock() - start;
+        check(start < CLOCKS_PER_SEC / 4, "changes with %d zones take %ld ms",
+              zones, (long)start * 1000 / CLOCKS_PER_SEC);
+        for (int i = 0; i < PORTS; i++) {
+            drop_port_logins(&ports[i], "test");
+            drain_all();
+        }
+    }
+    while (num_zones) {
+        run("zone delete z%d", num_zones - 1);
+    }
+}
+
+/*
+ * Malformed frames: take good ones and change them at random
+ */
 
 static size_t random_frame(uint8_t *f, const struct host *h, uint32_t did)
 {
@@ -747,6 +885,8 @@ int main(int argc, char **argv)
     test_zoning();
     test_ports();
     test_control();
+    test_rscn();
+    test_size();
     test_malformed(rounds);
     for (int i = 0; i < PORTS; i++) {
         drop_port_logins(&ports[i], "end");

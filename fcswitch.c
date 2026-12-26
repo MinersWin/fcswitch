@@ -126,17 +126,21 @@ struct login {
     bool scr;
     char spn[256], snn[256];
     time_t since;
+    uint32_t *zone;                     /* numbers of its zones, ascending */
+    int zones;
+    bool was_in, is_in;                 /* the zone that a command changes */
 };
 
 struct zone {
+    uint32_t number;                    /* never used again, never 0 */
     char name[65];                      /* FC-GS allows 64 characters */
     int num;
-    uint64_t *member;
+    uint64_t *member;                   /* ascending */
 };
 
 static struct fport ports[MAX_PORTS];
 static int num_ports;
-static struct zone *zones;
+static struct zone *zones;              /* in the order of their numbers */
 static int num_zones;
 static bool default_permit = true;
 static bool npiv_enabled = true;
@@ -150,6 +154,12 @@ static volatile sig_atomic_t stop;
 /*
  * Helpers
  */
+
+static void die(const char *what)
+{
+    perror(what);
+    exit(1);
+}
 
 static uint64_t now_ms(void)
 {
@@ -277,27 +287,83 @@ static struct login *find_wwpn(uint64_t wwpn)
         for (int _j = 0; _j <= MAX_NPIV; _j++) \
             if (((l) = ports[_i].login[_j]) != NULL)
 
+/*
+ * Zoning: a zone lists port names, and each login has a table of its zones, so
+ * that forwarding a frame does not have to look at all of them
+ */
+
+static int compare_number(const void *a, const void *b)
+{
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+
+    return (x > y) - (x < y);
+}
+
+static int compare_wwpn(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+
+    return (x > y) - (x < y);
+}
+
 static bool zone_has(const struct zone *z, uint64_t wwpn)
 {
-    for (int i = 0; i < z->num; i++) {
-        if (z->member[i] == wwpn) {
+    return z->num && bsearch(&wwpn, z->member, z->num, sizeof(wwpn),
+                             compare_wwpn);
+}
+
+/* Enter zone @number into the table of @l, or remove it */
+static void set_zone(struct login *l, uint32_t number, bool in)
+{
+    int i = l->zones;
+    bool found;
+
+    while (i > 0 && l->zone[i - 1] >= number) {
+        i--;
+    }
+    found = i < l->zones && l->zone[i] == number;
+    if (in && !found) {
+        l->zone = realloc(l->zone, (l->zones + 1) * sizeof(number));
+        if (!l->zone) {
+            die("zone table");
+        }
+        memmove(&l->zone[i + 1], &l->zone[i],
+                (l->zones++ - i) * sizeof(number));
+        l->zone[i] = number;
+    } else if (!in && found) {
+        memmove(&l->zone[i], &l->zone[i + 1],
+                (--l->zones - i) * sizeof(number));
+    }
+}
+
+/* Are @a and @b together in a zone other than @except? */
+static bool share_zone(const struct login *a, const struct login *b,
+                       uint32_t except)
+{
+    if (a->zones > b->zones) {
+        const struct login *t = a;
+
+        a = b;
+        b = t;
+    }
+    for (int i = 0; i < a->zones; i++) {
+        if (a->zone[i] != except &&
+            bsearch(&a->zone[i], b->zone, b->zones, sizeof(*b->zone),
+                    compare_number)) {
             return true;
         }
     }
     return false;
 }
 
+static bool open_access(void)
+{
+    return !num_zones && default_permit;
+}
+
 static bool may_talk(const struct login *a, const struct login *b)
 {
-    if (!num_zones) {
-        return default_permit;
-    }
-    for (int i = 0; i < num_zones; i++) {
-        if (zone_has(&zones[i], a->wwpn) && zone_has(&zones[i], b->wwpn)) {
-            return true;
-        }
-    }
-    return false;
+    return open_access() || share_zone(a, b, 0);
 }
 
 static bool is_registered(const struct login *l)
@@ -470,6 +536,7 @@ static void drop_login(struct login *l, const char *why, bool tell)
     if (tell && is_registered(l)) {
         announce(l);
     }
+    free(l->zone);
     free(l);
 }
 
@@ -540,6 +607,11 @@ static struct login *new_login(struct fport *p, bool npiv, uint64_t wwpn,
     l->wwnn = wwnn;
     l->npiv = npiv;
     l->since = time(NULL);
+    for (int i = 0; i < num_zones; i++) {
+        if (zone_has(&zones[i], wwpn)) {
+            set_zone(l, zones[i].number, true);
+        }
+    }
     p->login[slot] = l;
     return l;
 }
@@ -1324,20 +1396,87 @@ static struct zone *find_zone(const char *name)
     return NULL;
 }
 
+/* Has a change of zone @number opened or closed the way from @a to @b? */
+static bool view_changed(const struct login *a, const struct login *b,
+                         bool was_open, uint32_t number)
+{
+    bool before = was_open || (a->was_in && b->was_in) ||
+                  share_zone(a, b, number);
+
+    return before != may_talk(a, b);
+}
+
+/*
+ * Tell all logins which ports they have gained or lost by a change of zone
+ * @number.  If more than 255 ports come into question for a login, it gets an
+ * RSCN for the whole fabric, and nobody compares them one by one.
+ */
+static void tell_changes(bool was_open, uint32_t number)
+{
+    static struct login *list[MAX_LOGINS];
+    bool everybody = was_open != open_access();
+    int num = 0, moved = 0;
+    struct login *l;
+
+    /*
+     * Only the members of the zone are of interest, first those that enter or
+     * leave it.  The others have a new view of these, but not of each other.
+     */
+    for_each_login(l) {
+        if (everybody || l->was_in != l->is_in) {
+            list[num++] = list[moved];
+            list[moved++] = l;
+        } else if (l->is_in) {
+            list[num++] = l;
+        }
+    }
+    for (int i = 0; i < num; i++) {
+        int others = i < moved ? num : moved;
+        uint32_t ids[256];
+        int n = 0;
+
+        for (int j = 0; j < others && others <= 256; j++) {
+            if (i != j && is_registered(list[j]) &&
+                view_changed(list[i], list[j], was_open, number)) {
+                ids[n++] = list[j]->id;
+            }
+        }
+        send_rscn(list[i], ids, others <= 256 ? n : others);
+    }
+}
+
+/* Sort the members of @z and remove duplicates */
+static void sort_members(struct zone *z)
+{
+    int num = 0;
+
+    qsort(z->member, z->num, sizeof(*z->member), compare_wwpn);
+    for (int i = 0; i < z->num; i++) {
+        if (!i || z->member[i] != z->member[i - 1]) {
+            z->member[num++] = z->member[i];
+        }
+    }
+    z->num = num;
+}
+
+/* Change a zone and notify the ports whose view has changed */
 static const char *zone_change(int argc, char **argv)
 {
+    static uint32_t last_number;
     struct zone *z = find_zone(argv[2]);
     bool create = !strcmp(argv[1], "create");
+    bool delete = !strcmp(argv[1], "delete");
     bool add = create || !strcmp(argv[1], "add");
+    struct zone given = { 0 }, old, new;
+    bool was_open = open_access();
+    struct login *l;
     uint64_t wwpn;
 
     if (create ? z != NULL : !z) {
         return z ? "zone exists" : "no such zone";
     }
-    if (!strcmp(argv[1], "delete")) {
-        free(z->member);
-        *z = zones[--num_zones];
-        return NULL;
+    if (create && strlen(argv[2]) >= sizeof(z->name)) {
+        return "zone name is longer than 64 characters";
     }
     for (int i = 3; i < argc; i++) {
         if (!parse_wwn(argv[i], &wwpn)) {
@@ -1345,88 +1484,81 @@ static const char *zone_change(int argc, char **argv)
         }
     }
     if (create) {
-        if (strlen(argv[2]) >= sizeof(z->name)) {
-            return "zone name is longer than 64 characters";
-        }
         z = realloc(zones, (num_zones + 1) * sizeof(*z));
         if (!z) {
             return "out of memory";
         }
         zones = z;
-        z = &zones[num_zones++];
+        z = &zones[num_zones];          /* does not count yet */
         memset(z, 0, sizeof(*z));
+        z->number = ++last_number;
         strcpy(z->name, argv[2]);
     }
-    if (add) {
-        uint64_t *m = realloc(z->member, (z->num + argc) * sizeof(*m));
-
-        if (!m) {
-            return "out of memory";
-        }
-        z->member = m;
+    old = new = *z;
+    given.member = malloc(argc * sizeof(wwpn));
+    new.member = malloc((old.num + argc) * sizeof(wwpn));
+    if (!given.member || !new.member) {
+        free(given.member);
+        free(new.member);
+        return "out of memory";
     }
+
     for (int i = 3; i < argc; i++) {
-        parse_wwn(argv[i], &wwpn);
-        if (add && !zone_has(z, wwpn)) {
-            z->member[z->num++] = wwpn;
-        } else if (!add) {
-            for (int j = 0; j < z->num; j++) {
-                if (z->member[j] == wwpn) {
-                    z->member[j] = z->member[--z->num];
-                    break;
-                }
-            }
+        parse_wwn(argv[i], &given.member[given.num++]);
+    }
+    sort_members(&given);
+    new.num = 0;
+    for (int i = 0; i < old.num && !delete; i++) {
+        if (add || !zone_has(&given, old.member[i])) {
+            new.member[new.num++] = old.member[i];
         }
+    }
+    for (int i = 0; i < given.num && add; i++) {
+        new.member[new.num++] = given.member[i];
+    }
+    sort_members(&new);
+    free(given.member);
+
+    *z = new;
+    if (create) {
+        num_zones++;
+    } else if (delete) {
+        memmove(z, z + 1, (&zones[--num_zones] - z) * sizeof(*z));
+    }
+    for_each_login(l) {
+        l->was_in = zone_has(&old, l->wwpn);
+        l->is_in = zone_has(&new, l->wwpn);
+        set_zone(l, new.number, l->is_in);
+    }
+    tell_changes(was_open, new.number);
+    free(old.member);
+    if (delete) {
+        free(new.member);
     }
     return NULL;
 }
 
-/* Run a change of the zoning and notify the ports whose view has changed */
 static const char *zoning(int argc, char **argv)
 {
-    static struct login *all[MAX_LOGINS];
-    static uint32_t ids[MAX_LOGINS];
-    const char *err = NULL;
-    struct login *l;
-    uint8_t *before;
-    size_t n = 0;
-
-    for_each_login(l) {
-        all[n++] = l;
-    }
-    before = malloc(n * n + 1);
-    if (!before) {
-        return "out of memory";
-    }
-    for (size_t i = 0; i < n * n; i++) {
-        before[i] = may_talk(all[i / n], all[i % n]);
-    }
-
     if (argc == 3 && !strcmp(argv[1], "default") &&
         (!strcmp(argv[2], "permit") || !strcmp(argv[2], "deny"))) {
+        bool was_open = open_access();
+        struct login *l;
+
         default_permit = !strcmp(argv[2], "permit");
-    } else if (argc >= 3 &&
-               (!strcmp(argv[1], "create") || !strcmp(argv[1], "add") ||
-                !strcmp(argv[1], "remove") || !strcmp(argv[1], "delete"))) {
-        err = zone_change(argc, argv);
-    } else {
-        err = "usage: zone create|add|remove NAME WWPN... | "
-              "zone delete NAME | zone default permit|deny";
-    }
-
-    for (size_t i = 0; i < n; i++) {
-        int num = 0;
-
-        for (size_t j = 0; j < n; j++) {
-            if (i != j && is_registered(all[j]) &&
-                before[i * n + j] != may_talk(all[i], all[j])) {
-                ids[num++] = all[j]->id;
-            }
+        for_each_login(l) {
+            l->was_in = l->is_in = false;
         }
-        send_rscn(all[i], ids, num);
+        tell_changes(was_open, 0);
+        return NULL;
     }
-    free(before);
-    return err;
+    if (argc >= 3 &&
+        (!strcmp(argv[1], "create") || !strcmp(argv[1], "add") ||
+         !strcmp(argv[1], "remove") || !strcmp(argv[1], "delete"))) {
+        return zone_change(argc, argv);
+    }
+    return "usage: zone create|add|remove NAME WWPN... | "
+           "zone delete NAME | zone default permit|deny";
 }
 
 static const char *port_command(struct fport *p, const char *what)
@@ -1589,12 +1721,6 @@ static int client(const char *path, int argc, char **argv)
 /*
  * Setup
  */
-
-static void die(const char *what)
-{
-    perror(what);
-    exit(1);
-}
 
 /* Attach the socket of @p to its interface, which may be a new one by now */
 static bool bind_port(struct fport *p)
