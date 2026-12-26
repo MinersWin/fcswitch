@@ -29,7 +29,7 @@ ok() {                          # DESCRIPTION COMMAND...
         echo "ok   $what"
     else
         echo "FAIL $what"
-        sed 's/^/     /' "$tmp/out"
+        uniq "$tmp/out" | sed 's/^/     /'
         failed=$((failed + 1))
     fi
 }
@@ -113,6 +113,7 @@ ok "same data on the second path" same_data "$(path $initiator $target2)"
 echo "$virtual:$virtual" > "$(host $initiator)/vport_create"
 ok "virtual port logs in" soon logged_in $virtual
 ok "disk at the virtual port" soon state $virtual $target1 running
+ok "its second path" soon state $virtual $target2 running
 ok "I/O at the virtual port" write_disk "$(path $virtual $target1)"
 
 load() {                        # I/O with many frames at once on both paths
