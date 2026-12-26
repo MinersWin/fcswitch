@@ -386,6 +386,42 @@ static void test_login(void)
     check(login(&vport, true), "FDISC after a new FLOGI");
 }
 
+/* Send a PLOGI and return the answer, or 0 without one */
+static int plogi(const struct host *h, uint32_t did, size_t len)
+{
+    uint8_t els[sizeof(struct fc_els_flogi)] = { ELS_PLOGI }, rsp[256];
+
+    drain(h->port);
+    send_els(h, did, els, len);
+    return receive_seq(h, FC_RCTL_ELS_REP, rsp, sizeof(rsp)) >= 4 ? rsp[0] : 0;
+}
+
+static void test_services(void)
+{
+    uint8_t f[MAX_FRAME], ct[FC_CT_HDR_LEN + 64] = { 1 };
+
+    for (uint32_t did = FC_FID_WELL_KNOWN_BASE; did <= 0xffffff; did++) {
+        bool ok = did == FC_FID_DIR_SERV || did == FC_FID_FCTRL ||
+                  did == FC_FID_MGMT_SERV;
+
+        check(plogi(&initiator, did, 116) == (ok ? ELS_LS_ACC : ELS_LS_RJT),
+              "PLOGI to %06x", did);
+        check(plogi(&initiator, did, 112) == ELS_LS_RJT &&
+              plogi(&initiator, did, 4) == ELS_LS_RJT,
+              "short PLOGI to %06x", did);
+    }
+
+    /* Linux registers some adapters here and wants to hear at least a no */
+    ct[4] = FC_FST_MGMT;
+    ct[5] = 0x10;                       /* FDMI */
+    put16(ct + 8, 0x0200);              /* RHBA */
+    feed(0, f, make_fcoe(f, &initiator, FC_FID_MGMT_SERV,
+                         FC_RCTL_DD_UNSOL_CTL, FC_TYPE_CT, ct, sizeof(ct)));
+    check(receive_seq(&initiator, FC_RCTL_DD_SOL_CTL, ct, sizeof(ct)) ==
+          FC_CT_HDR_LEN && get16(ct + 8) == FC_FS_RJT && ct[4] == FC_FST_MGMT,
+          "the management server does not reject a request");
+}
+
 static void test_name_server(void)
 {
     static uint8_t rsp[16 * 300];
@@ -889,6 +925,7 @@ int main(int argc, char **argv)
 
     test_discovery();
     test_login();
+    test_services();
     test_name_server();
     test_zoning();
     test_ports();

@@ -900,11 +900,21 @@ static void service_els(struct login *l, uint32_t did, const uint8_t *fh,
     }
     switch (els[0]) {
     case ELS_PLOGI:
-        if (did != FC_FID_FLOGI) {
-            service_plogi(l, did, ox_id);
+        /*
+         * The management server rejects all requests, but it has to accept
+         * the login: libfc wants to register an adapter there that supports
+         * FDMI, and goes on after a rejected request, but not without login.
+         */
+        if (did != FC_FID_DIR_SERV && did != FC_FID_FCTRL &&
+            did != FC_FID_MGMT_SERV) {
+            break;
+        }
+        if (len < sizeof(struct fc_els_flogi)) {
+            send_ls_rjt(l, did, ox_id, ELS_RJT_PROT, ELS_EXPL_INV_LEN);
             return;
         }
-        break;
+        service_plogi(l, did, ox_id);
+        return;
     case ELS_LOGO:
         send_els_reply(l, did, ox_id, acc, 4);
         if (did == FC_FID_FLOGI && l->npiv) {
