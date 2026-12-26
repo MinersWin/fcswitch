@@ -47,8 +47,8 @@ examples/san.sh down
 ### Several paths, virtual ports and zones
 
 With `-p` you get more ports. The first one is the initiator, all others are
-targets for the same disk. The port names after the options may use the disk,
-too:
+targets for the same disk. Port names that follow the options are allowed to
+use the disk as well:
 
 ```
 examples/san.sh up -p 3 20:00:00:00:00:00:00:10
@@ -231,8 +231,9 @@ root in a virtual machine, for example with Debian 13 and `linux-image-amd64`.
 
 ## Used by
 
-- [qemu-ppc64](https://github.com/MinersWin/qemu-ppc64) tests its virtual Fibre
-  Channel adapter with this switch.
+- The virtual Fibre Channel adapter of
+  [qemu-ppc64](https://github.com/MinersWin/qemu-ppc64) was developed with this
+  switch.
 - [pve-npiv](https://github.com/MinersWin/pve-npiv) tests with it how a virtual
   machine on Proxmox VE gets its own port in the SAN.
 
