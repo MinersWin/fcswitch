@@ -1428,6 +1428,36 @@ static void show_zones(FILE *out)
     }
 }
 
+/* Show everything that commands can change, as commands for -f */
+static void show_config(FILE *out)
+{
+    struct login *l;
+    int npiv = 0;
+
+    for_each_login(l) {
+        npiv += l->npiv;
+    }
+    fprintf(out, "# switch %016" PRIx64 " domain %02x with %d ports\n",
+            switch_wwn, DOMAIN, num_ports);
+    fprintf(out, "# NPIV is %s, virtual ports logged in: %d\n",
+            npiv_enabled ? "on" : "off", npiv);
+    fprintf(out, "npiv %d\n%s", npiv_limit, npiv_enabled ? "" : "npiv off\n");
+    fprintf(out, "zone default %s\n", default_permit ? "permit" : "deny");
+    for (int i = 0; i < num_zones; i++) {
+        fprintf(out, "zone create %s", zones[i].name);
+        for (int j = 0; j < zones[i].num; j++) {
+            fprintf(out, " %016" PRIx64, zones[i].member[j]);
+        }
+        fputc('\n', out);
+    }
+    for (int i = 0; i < num_ports; i++) {
+        if (!ports[i].enabled) {
+            fprintf(out, "port %d disable\n", i);
+        }
+    }
+    fprintf(out, "verbose %s\n", verbose ? "on" : "off");
+}
+
 static struct zone *find_zone(const char *name)
 {
     for (int i = 0; i < num_zones; i++) {
@@ -1656,6 +1686,8 @@ static const char *command(char *line, FILE *out)
         show_logins(out);
     } else if (!strcmp(argv[0], "zones") && argc == 1) {
         show_zones(out);
+    } else if (!strcmp(argv[0], "config") && argc == 1) {
+        show_config(out);
     } else if (!strcmp(argv[0], "zone") && argc >= 2) {
         logmsg("CONFIG zone %s %s", argv[1], argc > 2 ? argv[2] : "");
         err = zoning(argc, argv);
@@ -1678,7 +1710,7 @@ static const char *command(char *line, FILE *out)
             err = "no such port";
         }
     } else {
-        err = "commands: ports, logins, zones, zone ..., "
+        err = "commands: ports, logins, zones, config, zone ..., "
               "port N enable|disable|reset, npiv on|off|LIMIT, "
               "verbose on|off";
     }

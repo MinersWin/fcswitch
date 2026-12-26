@@ -176,7 +176,8 @@ Send commands to a running switch with `fcswitch -c COMMAND`:
 | --- | --- |
 | `ports` | list the switch ports |
 | `logins` | list all logins with N_Port_ID, port name and symbolic name |
-| `zones` | show the zoning |
+| `zones` | show the zoning and which members are logged in |
+| `config` | show the zoning and all other settings as commands |
 | `zone create NAME [WWPN...]` | create a zone, which may be empty at first |
 | `zone add NAME WWPN...`, `zone remove NAME WWPN...` | change its members |
 | `zone delete NAME` | delete a zone |
@@ -189,8 +190,15 @@ Send commands to a running switch with `fcswitch -c COMMAND`:
 
 As soon as there is a zone, two ports see each other only if they share one.
 Every change of the zoning or of a login sends an RSCN to the ports that are
-affected and have registered for it. The switch does not save its
-configuration; use a file for `-f` to have it again at the next start.
+affected and have registered for it.
+
+The switch does not save its configuration. Write it to a file and start the
+switch with this file to have the same settings again:
+
+```
+fcswitch -c config > switch.conf
+fcswitch -f switch.conf sw0 sw1
+```
 
 The manual page fcswitch(8) has the details.
 

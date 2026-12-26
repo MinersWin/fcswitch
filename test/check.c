@@ -686,6 +686,71 @@ static void test_ports(void)
     login(&vport, true);
 }
 
+/* Run "config" and return its output */
+static char *config(void)
+{
+    char *text, line[] = "config";
+    size_t size;
+    FILE *out = open_memstream(&text, &size);
+
+    check(!command(line, out), "config fails");
+    fclose(out);
+    return text;
+}
+
+static void test_config(void)
+{
+    static const char *const change[] = {
+        "zone default deny", "npiv 7", "npiv off", "port 2 disable",
+        "zone create b 2000020000000001 2000020000000000", "zone create a",
+        "zone create c 20:00:02:00:00:00:00:02", "verbose on",
+    };
+    char *start = config(), *set, *again, path[] = "/tmp/fcswitch-check-XXXXXX";
+    int fd = mkstemp(path);
+
+    for (int i = 0; i < 8; i++) {
+        check(!run("%s", change[i]), "%s", change[i]);
+    }
+    set = config();
+    check(strstr(set, "# switch 100052540000fc01 domain 0a") &&
+          strstr(set, "\n# NPIV is off") && strstr(set, "\nnpiv 7\nnpiv off\n") &&
+          strstr(set, "\nzone default deny\n"
+                 "zone create b 2000020000000000 2000020000000001\n"
+                 "zone create a\nzone create c 2000020000000002\n"
+                 "port 2 disable\nverbose on\n"), "config shows: %s", set);
+
+    /* Back to the start, and then read the output like a file for -f */
+    while (num_zones) {
+        run("zone delete %s", zones[0].name);
+    }
+    run("port 2 enable");
+    verbose = false;
+    check(write(fd, start, strlen(start)) > 0, "write to %s", path);
+    read_config(path);
+    again = config();
+    check(!strcmp(start, again), "config is not back to: %s", start);
+    free(again);
+    check(!ftruncate(fd, 0) && pwrite(fd, set, strlen(set), 0) > 0,
+          "write to %s", path);
+    read_config(path);
+    again = config();
+    check(!strcmp(set, again), "config after reading it again: %s", again);
+    free(again);
+
+    while (num_zones) {
+        run("zone delete %s", zones[0].name);
+    }
+    run("port 2 enable");
+    check(!ftruncate(fd, 0) && pwrite(fd, start, strlen(start), 0) > 0,
+          "write to %s", path);
+    read_config(path);
+    close(fd);
+    unlink(path);
+    free(start);
+    free(set);
+    drain_all();
+}
+
 static void test_control(void)
 {
     char dir[] = "/tmp/fcswitch-check-XXXXXX", path[64];
@@ -1026,6 +1091,7 @@ int main(int argc, char **argv)
     test_name_server();
     test_zoning();
     test_ports();
+    test_config();
     test_control();
     test_rscn();
     test_size();

@@ -92,6 +92,13 @@ registration for RSCN and symbolic name.
 .B zones
 Show the zoning and the N_Port_IDs of members that are logged in.
 .TP
+.B config
+Show the zoning and all other settings as commands that can be used in a file
+for
+.BR \-f .
+Comments show the world wide name of the switch, its domain and whether NPIV is
+on.
+.TP
 .BI "zone create " name " \fR[\fP" wwpn " .\|.\|.\fR]\fP"
 Create a zone.
 It counts as a zone even without members, so if it is the only one, no port
@@ -138,9 +145,11 @@ the same one.
 Ports whose view changes get an RSCN if they have registered for it.
 .P
 The configuration is not saved.
-Put the commands into a file for
+Write the output of
+.B config
+to a file and use it with
 .B \-f
-to have them at the next start.
+to have the same settings after the next start.
 .SH LIMITS
 An N_Port_ID consists of the domain 0a, the number of the switch port plus one
 and the number of the NPIV login, with 8 bits each.
@@ -173,6 +182,12 @@ Show the logins and take a port down:
 .EX
 fcswitch \-c logins
 fcswitch \-c port 1 disable
+.EE
+.P
+Save the settings for the next start:
+.P
+.EX
+fcswitch \-c config > switch.conf
 .EE
 .SH COPYRIGHT
 Copyright (c) 2026 Moritz Mantel.
