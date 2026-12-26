@@ -390,7 +390,7 @@ static void test_name_server(void)
 {
     static uint8_t rsp[16 * 300];
     const uint8_t fcp[4] = { 0, 0, 0, FC_TYPE_FCP };
-    uint8_t name[4 + 20] = { 0 }, id[4] = { 0 };
+    uint8_t name[4 + 20] = { 0 }, id[4] = { 0 }, rft[36] = { 0 };
     struct host many = vport;
     ssize_t n;
 
@@ -410,6 +410,17 @@ static void test_name_server(void)
     check(ask(&vport, FC_NS_GA_NXT, id, 4, rsp, sizeof(rsp)) == 636 &&
           get24(rsp + 1) == initiator.id, "GA_NXT");
 
+    /* All changes of the FC-4 types and features are announced, once each */
+    put24(rft + 1, target.id);
+    for (int i = 0; i < 8; i++) {
+        put32(rft + 4, i / 2 == 2 ? 0 : 1 << FC_TYPE_FCP);
+        put32(rft + 8, i / 2 == 0 ? 1 << (FC_TYPE_NVME - 32) : 0);
+        drain_all();
+        check(ask(&target, FC_NS_RFT_ID, rft, 36, rsp, 8) == 0 &&
+              got_rscn(&vport, target.id) == !(i & 1),
+              "RSCN for change %d of the FC-4 types", i);
+    }
+
     /* The name must not be able to control the terminal of the reader */
     memset(name, 0, sizeof(name));
     put24(name + 1, target.id);
@@ -426,12 +437,9 @@ static void test_name_server(void)
 
     /* An answer that needs several frames */
     for (int i = 1; i < MAX_NPIV; i++) {
-        uint8_t rft[36] = { 0 };
-
         many.wwpn++;
         check(login(&many, true), "FDISC number %d", i + 1);
         put24(rft + 1, many.id);
-        put32(rft + 4, 1 << FC_TYPE_FCP);
         ask(&many, FC_NS_RFT_ID, rft, 36, rsp, 8);
         drain_all();
     }

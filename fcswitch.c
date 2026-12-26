@@ -1074,7 +1074,7 @@ static void name_server(struct login *l, const uint8_t *ct, size_t len,
     size_t n = len - FC_CT_HDR_LEN;
     uint16_t cmd = get16(ct + 8);
     struct login *o;
-    bool was;
+    uint32_t fc4[8];
 
     /* Registrations are only accepted for the port itself */
     if (cmd >> 8 == 2 && cmd != FC_NS_RSNN_NN &&
@@ -1117,11 +1117,11 @@ static void name_server(struct login *l, const uint8_t *ct, size_t len,
         if (n < 36) {
             break;
         }
-        was = is_registered(l);
         for (int i = 0; i < 8; i++) {
-            l->fc4[i] = get32(arg + 4 + 4 * i);
+            fc4[i] = get32(arg + 4 + 4 * i);
         }
-        if (!was) {
+        if (memcmp(l->fc4, fc4, sizeof(fc4))) {
+            memcpy(l->fc4, fc4, sizeof(fc4));
             announce(l);
         }
         return;
