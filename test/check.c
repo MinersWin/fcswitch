@@ -188,6 +188,19 @@ static bool login(struct host *h, bool npiv)
     return h->id;
 }
 
+/* Log out with FIP */
+static void logout(const struct host *h)
+{
+    uint8_t logo[4 + FC_FRAME_HEADER_LEN + 16] = { FIP_DT_LOGO, 11 };
+    uint8_t f[MAX_FRAME];
+
+    fill_fh(logo + 4, FC_RCTL_ELS_REQ, FC_FID_FLOGI, h->id, FC_TYPE_ELS,
+            FCTL_REQ, 1, 0, 1, FC_XID_UNKNOWN);
+    logo[4 + FC_FRAME_HEADER_LEN] = ELS_LOGO;
+    feed(h->port, f, make_fip(f, h, FIP_OP_LS, FIP_SC_REQ, logo,
+                              sizeof(logo)));
+}
+
 /*
  * Receive a sequence with @r_ctl for @h, without its header.  Frames of other
  * sequences in between are dropped.  Returns the length or -1.
@@ -357,8 +370,6 @@ static void test_login(void)
     struct host twin = { 2, 0x2000020000000001, { 2, 0, 0, 0, 0, 2 }, { 0 },
                          0 };
     struct host vport2 = vport;
-    uint8_t logo[4 + FC_FRAME_HEADER_LEN + 16] = { FIP_DT_LOGO, 11 };
-    uint8_t f[MAX_FRAME];
 
     check(!login(&vport, true), "FDISC works without FLOGI");
     check(login(&initiator, false) && initiator.id == 0x0a0100, "FLOGI");
@@ -375,15 +386,56 @@ static void test_login(void)
     run("npiv on");
     check(login(&vport2, true) && vport2.id == 0x0a0102, "second FDISC");
 
-    fill_fh(logo + 4, FC_RCTL_ELS_REQ, FC_FID_FLOGI, vport2.id, FC_TYPE_ELS,
-            FCTL_REQ, 1, 0, 1, FC_XID_UNKNOWN);
-    logo[4 + FC_FRAME_HEADER_LEN] = ELS_LOGO;
-    feed(0, f, make_fip(f, &vport2, FIP_OP_LS, FIP_SC_REQ, logo, 44));
+    logout(&vport2);
     check(!find_wwpn(vport2.wwpn) && find_wwpn(vport.wwpn),
           "LOGO of one virtual port");
     check(login(&initiator, false) && !find_wwpn(vport.wwpn),
           "virtual ports outlive a new FLOGI");
     check(login(&vport, true), "FDISC after a new FLOGI");
+}
+
+/* A virtual port keeps its ID, and a free one is not used again at once */
+static void test_ids(void)
+{
+    struct host h[3] = { vport, vport, vport }, other = vport;
+    uint32_t id[3];
+
+    check(login(&initiator, false), "FLOGI for virtual ports");
+    for (int i = 0; i < 3; i++) {
+        h[i].wwpn = 0x2100030000000000 + i;
+        check(login(&h[i], true), "virtual port %d", i);
+        id[i] = h[i].id;
+    }
+    logout(&h[0]);
+    check(login(&h[2], true) && h[2].id == id[2],
+          "a repeated FDISC gets %06x instead of %06x", h[2].id, id[2]);
+    for (int i = 0; i < MAX_NPIV - 3; i++) {
+        other.wwpn = 0x2100040000000000 + i;
+        check(login(&other, true) && other.id != id[0],
+              "login %d gets an ID that has just become free", i);
+        logout(&other);
+    }
+    check(login(&h[0], true) && h[0].id == id[0],
+          "a new login gets %06x instead of %06x", h[0].id, id[0]);
+    login(&initiator, false);
+    for (int i = 2; i >= 0; i--) {
+        check(login(&h[i], true) && h[i].id == id[i],
+              "after FLOGI, port %d gets %06x instead of %06x", i, h[i].id,
+              id[i]);
+    }
+
+    /* If all have been used, take the one that is free for the longest time */
+    logout(&h[1]);
+    for (int i = 0; i < MAX_NPIV - 2; i++) {
+        other.wwpn = 0x2100050000000000 + i;
+        check(login(&other, true), "login %d", i);
+        logout(&other);
+        check((other.id == id[1]) == (i == MAX_NPIV - 3),
+              "login %d gets %06x", i, other.id);
+    }
+    login(&initiator, false);
+    check(login(&vport, true), "FDISC after a new FLOGI");
+    drain_all();
 }
 
 /* Send a PLOGI and return the answer, or 0 without one */
@@ -960,6 +1012,7 @@ int main(int argc, char **argv)
 
     test_discovery();
     test_login();
+    test_ids();
     test_services();
     test_name_server();
     test_zoning();

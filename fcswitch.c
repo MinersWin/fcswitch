@@ -112,6 +112,10 @@ struct fport {
     uint64_t last_ka;
     uint64_t rx, tx, dropped;
     struct login *login[MAX_NPIV + 1];  /* by the lowest byte of the ID */
+    struct {
+        uint64_t wwpn;
+        uint64_t end;                   /* 0: never used, higher is later */
+    } last[MAX_NPIV + 1];               /* the last login that has ended */
 };
 
 struct login {
@@ -520,9 +524,14 @@ static void announce(const struct login *changed)
 
 static void drop_login(struct login *l, const char *why, bool tell)
 {
+    static uint64_t logouts;
+    int slot = l->id & 0xff;
+
     logmsg("LOGOUT port %d id %06x wwpn %016" PRIx64 " (%s)", l->port->index,
            l->id, l->wwpn, why);
-    l->port->login[l->id & 0xff] = NULL;
+    l->port->login[slot] = NULL;
+    l->port->last[slot].wwpn = l->wwpn;
+    l->port->last[slot].end = ++logouts;
     if (tell) {
         announce(l);
     }
@@ -553,6 +562,7 @@ static struct login *new_login(struct fport *p, bool npiv, uint64_t wwpn,
     struct login *old = find_wwpn(wwpn);
     struct login *l;
     int slot = 0, used = 0;
+    bool known = false;
 
     if (old) {
         if (old->port != p || old->npiv != npiv) {
@@ -568,10 +578,19 @@ static struct login *new_login(struct fport *p, bool npiv, uint64_t wwpn,
         if (old) {
             drop_login(old, "new login", true);
         }
-        for (int i = MAX_NPIV; i > 0; i--) {
+        /*
+         * A name gets the ID that it had before.  Otherwise take the ID that
+         * has been free for the longest time, as others may still know the
+         * last owner of one that has just become free.
+         */
+        for (int i = 1; i <= MAX_NPIV; i++) {
             if (p->login[i]) {
                 used++;
-            } else {
+            } else if (p->last[i].end && p->last[i].wwpn == wwpn) {
+                slot = i;
+                known = true;
+            } else if (!known &&
+                       (!slot || p->last[i].end < p->last[slot].end)) {
                 slot = i;
             }
         }
