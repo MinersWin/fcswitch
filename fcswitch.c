@@ -1718,14 +1718,18 @@ static const char *command(char *line, FILE *out)
     return err;
 }
 
-/* A command ends with a newline or when the client shuts its side down */
+/*
+ * A command ends with a newline or when the client shuts its side down.  All
+ * ports wait in the meantime, so give up if the client stops for a second.
+ */
 static void control_input(int listen_fd)
 {
     static char line[MAX_COMMAND];
     struct timeval tv = { .tv_sec = 1 };
     int fd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
     const char *err;
-    size_t len = 0;
+    char *answer = NULL;
+    size_t len = 0, size;
     ssize_t n;
     FILE *out;
 
@@ -1734,7 +1738,7 @@ static void control_input(int listen_fd)
     }
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    out = fdopen(fd, "w");
+    out = open_memstream(&answer, &size);
     if (!out) {
         close(fd);
         return;
@@ -1751,7 +1755,11 @@ static void control_input(int listen_fd)
     if (err) {
         fprintf(out, "error: %s\n", err);
     }
-    fclose(out);
+    if (!fclose(out) && write(fd, answer, size) < (ssize_t)size) {
+        logmsg("WARNING a client did not read the answer to its command");
+    }
+    free(answer);
+    close(fd);
 }
 
 static int connect_control(const char *path)

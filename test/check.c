@@ -756,6 +756,8 @@ static void test_control(void)
     char dir[] = "/tmp/fcswitch-check-XXXXXX", path[64];
     char *bad[] = { "zone", "default", "prmit" }, *good[] = { "ports" };
     int fd, status[4];
+    uint64_t start;
+    pid_t pid;
 
     if (!mkdtemp(dir)) {
         die(dir);
@@ -778,6 +780,27 @@ static void test_control(void)
     }
     wait(&status[2]);
     close(accept(fd, NULL, NULL));
+
+    /* A client that does not read its long answer */
+    for (int i = 0; i < 3500; i++) {
+        run("zone create zone%060d", i);
+    }
+    fflush(NULL);
+    pid = fork();
+    if (!pid) {
+        dprintf(connect_control(path), "config\n");
+        pause();
+    }
+    start = now_ms();
+    control_input(fd);
+    check(now_ms() - start < 3000, "a client stops the switch for %d ms",
+          (int)(now_ms() - start));
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    while (num_zones) {
+        run("zone delete %s", zones[num_zones - 1].name);
+    }
+
     close(fd);
     close(open_control(path));      /* a left-over socket is no problem */
     unlink(path);
