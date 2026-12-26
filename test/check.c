@@ -552,9 +552,10 @@ static void test_name_server(void)
     ask(&target, FC_NS_RSPN_ID, name, 17, rsp, sizeof(rsp));
     check(!strcmp(find_id(target.id)->spn, "disk?[2J? ok"), "RSPN_ID: %s",
           find_id(target.id)->spn);
-    ask(&target, FC_NS_RSPN_ID, name, 8, rsp, sizeof(rsp));
-    check(!strcmp(find_id(target.id)->spn, "dis"), "short RSPN_ID: %s",
-          find_id(target.id)->spn);
+    check(ask(&target, FC_NS_RSPN_ID, name, 4, rsp, sizeof(rsp)) == -1 &&
+          ask(&target, FC_NS_RSPN_ID, name, 16, rsp, sizeof(rsp)) == -1 &&
+          !strcmp(find_id(target.id)->spn, "disk?[2J? ok"),
+          "short RSPN_ID: %s", find_id(target.id)->spn);
     check(ask(&vport, FC_NS_RSPN_ID, name, 17, rsp, sizeof(rsp)) == -1,
           "a port can rename another one");
 

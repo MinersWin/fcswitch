@@ -1071,19 +1071,23 @@ static void ns_get_nxt(struct login *l, uint32_t id, struct ct_rsp *r)
     }
 }
 
-/* Symbolic names are ASCII text, which "logins" shows on a terminal */
-static void copy_symbol(char *dst, const uint8_t *src, size_t left)
+/*
+ * Get a symbolic name, which begins with a byte for its length.  It is ASCII
+ * text, and "logins" shows it on a terminal.
+ */
+static bool copy_symbol(char *dst, const uint8_t *src, size_t left)
 {
     size_t n = left ? src[0] : 0;
 
-    if (left && n > left - 1) {
-        n = left - 1;
+    if (left < 1 + n) {
+        return false;
     }
     for (size_t i = 0; i < n; i++) {
         dst[i] = src[1 + i] >= ' ' && src[1 + i] <= '~' ? src[1 + i] :
                  src[1 + i] ? '?' : 0;
     }
     dst[n] = 0;
+    return true;
 }
 
 /*
@@ -1167,17 +1171,21 @@ static void name_server(struct login *l, const uint8_t *ct, size_t len,
         }
         return;
     case FC_NS_RSPN_ID:
-        copy_symbol(l->spn, arg + 4, n - 4);
+        if (!copy_symbol(l->spn, arg + 4, n - 4)) {
+            break;
+        }
         return;
     case FC_NS_RSNN_NN:
-        if (n < 9) {
+        if (n < 8) {
             break;
         }
         if (get64(arg) != l->wwnn) {
             ct_reject(r, FC_FS_RJT_UNABL, FC_FS_EXP_NNAM);
             return;
         }
-        copy_symbol(l->snn, arg + 8, n - 8);
+        if (!copy_symbol(l->snn, arg + 8, n - 8)) {
+            break;
+        }
         return;
     default:
         ct_reject(r, FC_FS_RJT_UNSUP, 0);
