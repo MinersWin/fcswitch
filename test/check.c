@@ -431,8 +431,43 @@ static void test_name_server(void)
     ssize_t n;
 
     enroll(&initiator, 2);
-    enroll(&target, 1);
     enroll(&vport, 2);
+
+    /* The target is known from its login, except for its FC-4 types */
+    put24(id + 1, target.id);
+    check(ask(&vport, FC_NS_GPN_ID, id, 4, rsp, sizeof(rsp)) == 8 &&
+          get64(rsp) == target.wwpn &&
+          ask(&vport, FC_NS_GNN_ID, id, 4, rsp, sizeof(rsp)) == 8 &&
+          get64(rsp) == (target.wwpn ^ 3ull << 60), "name of an N_Port_ID");
+    put64(name, target.wwpn);
+    check(ask(&vport, FC_NS_GID_PN, name, 8, rsp, sizeof(rsp)) == 4 &&
+          get24(rsp + 1) == target.id, "N_Port_ID of a name");
+    put24(id + 1, vport.id);
+    check(ask(&vport, FC_NS_GA_NXT, id, 4, rsp, sizeof(rsp)) == 636 &&
+          get24(rsp + 1) == target.id && !get64(rsp + 560), "next port");
+    check(ask(&vport, FC_NS_GPN_FT, fcp, 4, rsp, sizeof(rsp)) == 32,
+          "GPN_FT returns a port without types");
+    drain_all();
+    check(!run("port 1 reset") && got_rscn(&initiator, target.id),
+          "no RSCN for the logout of a port without types");
+    login(&target, false);
+    enroll(&target, 1);
+
+    /* Registered names must be those of the login */
+    put24(name + 1, target.id);
+    for (int i = 0; i < 2; i++) {
+        put64(name + 4, target.wwpn + i);
+        check(ask(&target, FC_NS_RPN_ID, name, 12, rsp, 8) == (i ? -1 : 0),
+              "RPN_ID %d", i);
+        put64(name + 4, (target.wwpn ^ 3ull << 60) + i);
+        check(ask(&target, FC_NS_RNN_ID, name, 12, rsp, 8) == (i ? -1 : 0),
+              "RNN_ID %d", i);
+        memcpy(name + 12, "\4disk", 5);
+        check(ask(&target, FC_NS_RSNN_NN, name + 4, 13, rsp, 8) ==
+              (i ? -1 : 0), "RSNN_NN %d", i);
+    }
+    check(ask(&target, FC_NS_RPN_ID, name, 8, rsp, 8) == -1, "short RPN_ID");
+
     n = ask(&vport, FC_NS_GPN_FT, fcp, 4, rsp, sizeof(rsp));
     check(n == 48, "GPN_FT returns %zd bytes", n);
     put24(id + 1, target.id);

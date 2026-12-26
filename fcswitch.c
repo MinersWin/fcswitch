@@ -366,16 +366,6 @@ static bool may_talk(const struct login *a, const struct login *b)
     return open_access() || share_zone(a, b, 0);
 }
 
-static bool is_registered(const struct login *l)
-{
-    for (int i = 0; i < 8; i++) {
-        if (l->fc4[i]) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static bool has_fc4(const struct login *l, uint8_t type)
 {
     return l->fc4[type / 32] & 1u << (type % 32);
@@ -533,7 +523,7 @@ static void drop_login(struct login *l, const char *why, bool tell)
     logmsg("LOGOUT port %d id %06x wwpn %016" PRIx64 " (%s)", l->port->index,
            l->id, l->wwpn, why);
     l->port->login[l->id & 0xff] = NULL;
-    if (tell && is_registered(l)) {
+    if (tell) {
         announce(l);
     }
     free(l->zone);
@@ -1001,7 +991,7 @@ static void ns_get_by_id(struct login *l, uint16_t cmd, uint32_t id,
     struct login *o = find_id(id);
     uint8_t *p;
 
-    if (!o || !is_registered(o) || (o != l && !may_talk(l, o))) {
+    if (!o || (o != l && !may_talk(l, o))) {
         ct_reject(r, FC_FS_RJT_UNABL, FC_FS_EXP_PID);
         return;
     }
@@ -1032,7 +1022,7 @@ static void ns_get_nxt(struct login *l, uint32_t id, struct ct_rsp *r)
     uint8_t *p;
 
     for_each_login(o) {
-        if (!is_registered(o) || (o != l && !may_talk(l, o))) {
+        if (o != l && !may_talk(l, o)) {
             continue;
         }
         if (!first || o->id < first->id) {
@@ -1077,6 +1067,11 @@ static void copy_symbol(char *dst, const uint8_t *src, size_t left)
     dst[n] = 0;
 }
 
+/*
+ * A port is in the database from its login on, with the names that it has
+ * logged in with.  RFT_ID only adds the FC-4 types for the queries by type, and
+ * so the other ports hear of it when it registers and not at the login.
+ */
 static void name_server(struct login *l, const uint8_t *ct, size_t len,
                         struct ct_rsp *r)
 {
@@ -1109,7 +1104,7 @@ static void name_server(struct login *l, const uint8_t *ct, size_t len,
         return;
     case FC_NS_GID_PN:
         o = n >= 8 ? find_wwpn(get64(arg)) : NULL;
-        if (!o || !is_registered(o) || (o != l && !may_talk(l, o))) {
+        if (!o || (o != l && !may_talk(l, o))) {
             ct_reject(r, FC_FS_RJT_UNABL, FC_FS_EXP_PNAM);
             return;
         }
@@ -1122,7 +1117,15 @@ static void name_server(struct login *l, const uint8_t *ct, size_t len,
         return;
     case FC_NS_RPN_ID:
     case FC_NS_RNN_ID:
-        return;                         /* known from the login */
+        /* Both names are known from the login, and zoning relies on them */
+        if (n < 12) {
+            break;
+        }
+        if (get64(arg + 4) != (cmd == FC_NS_RPN_ID ? l->wwpn : l->wwnn)) {
+            ct_reject(r, FC_FS_RJT_UNABL, cmd == FC_NS_RPN_ID ?
+                      FC_FS_EXP_PNAM : FC_FS_EXP_NNAM);
+        }
+        return;
     case FC_NS_RFT_ID:
         if (n < 36) {
             break;
@@ -1141,9 +1144,7 @@ static void name_server(struct login *l, const uint8_t *ct, size_t len,
         }
         if (arg[7] == FC_TYPE_FCP && l->fcp_feat != (arg[6] & 0xf)) {
             l->fcp_feat = arg[6] & 0xf;
-            if (is_registered(l)) {
-                announce(l);
-            }
+            announce(l);
         }
         return;
     case FC_NS_RSPN_ID:
@@ -1152,6 +1153,10 @@ static void name_server(struct login *l, const uint8_t *ct, size_t len,
     case FC_NS_RSNN_NN:
         if (n < 9) {
             break;
+        }
+        if (get64(arg) != l->wwnn) {
+            ct_reject(r, FC_FS_RJT_UNABL, FC_FS_EXP_NNAM);
+            return;
         }
         copy_symbol(l->snn, arg + 8, n - 8);
         return;
@@ -1446,7 +1451,7 @@ static void tell_changes(bool was_open, uint32_t number)
         int n = 0;
 
         for (int j = 0; j < others && others <= 256; j++) {
-            if (i != j && is_registered(list[j]) &&
+            if (i != j &&
                 view_changed(list[i], list[j], was_open, number)) {
                 ids[n++] = list[j]->id;
             }
